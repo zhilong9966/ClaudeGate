@@ -176,6 +176,7 @@ pub fn run() {
             commands::firewall_install,
             commands::firewall_uninstall,
             commands::firewall_unblock,
+            commands::app_running,
         ])
         .build(tauri::generate_context!())
         .expect("error while building PureGate")

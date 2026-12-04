@@ -218,3 +218,12 @@ pub async fn firewall_unblock(handle: AppHandle, state: State<'_, AppState>, app
     crate::guard::fw_sync(&handle).await;
     Ok(())
 }
+
+/// 应用当前是否在运行（首页按钮状态用）
+#[tauri::command]
+pub async fn app_running(state: State<'_, AppState>, app_id: String) -> R<bool> {
+    let app = state.app(&app_id)?;
+    tauri::async_runtime::spawn_blocking(move || crate::process::is_running_in(&crate::process::snapshot(), &app.process))
+        .await
+        .map_err(|e| e.to_string())
+}

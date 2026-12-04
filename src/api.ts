@@ -14,6 +14,7 @@ export const api = {
   updateGeoDb: (force: boolean) => invoke<string[]>("update_geo_db", { force }),
   shortcutInfo: () => invoke<{ path: string; exists: boolean; target: string }>("shortcut_info"),
   addToAllowlist: (appId: string, ip: string, note: string) => invoke<AppConfig>("add_to_allowlist", { appId, ip, note }),
+  appRunning: (appId: string) => invoke<boolean>("app_running", { appId }),
   firewallStatus: () => invoke<{ supported: boolean; installed: boolean; blocked: string[] }>("firewall_status"),
   firewallInstall: () => invoke<void>("firewall_install"),
   firewallUninstall: () => invoke<void>("firewall_uninstall"),

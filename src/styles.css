@@ -66,8 +66,6 @@ td.params { display: flex; flex-wrap: wrap; gap: 8px 16px; }
 .app-select { margin: 0 0 6px 8px; }
 .panel-app { margin-top: 14px; font-size: 13px; color: var(--muted); }
 .empty { padding: 40px 0; text-align: center; color: var(--muted); font-size: 14px; }
-.btn.launch-codex { background: #10a37f; border-color: #10a37f; }
-.btn.launch-antigravity { background: #4285f4; border-color: #4285f4; }
 .support { max-width: 960px; }
 .contact { display: flex; justify-content: space-between; align-items: center; gap: 16px; flex-wrap: wrap; }
 .email { font-size: 22px; font-weight: 700; margin-top: 4px; user-select: all; }
@@ -81,3 +79,12 @@ a { color: var(--accent); }
 .brand b { font-weight: 700; color: var(--accent); }
 .brand .logo { width: 26px; height: 26px; border-radius: 6px; }
 textarea.ips { width: 280px; font-family: ui-monospace, Consolas, monospace; font-size: 12px; padding: 6px 8px; border: 1px solid var(--line); border-radius: 8px; background: var(--bg); color: var(--text); }
+
+/* 启动 / 关闭按钮：可操作的那个是橙色，另一个是灰色 */
+.btn.launch, .btn.stop { font-weight: 600; font-size: 15px; transition: background .2s, color .2s, border-color .2s; }
+.btn.launch { animation: none; }
+.btn.on { background: var(--accent); color: #fff; border-color: var(--accent); }
+.btn.on:hover { filter: brightness(1.06); }
+.btn.off, .btn.off:disabled { background: var(--line); color: var(--muted); border-color: var(--line); opacity: 1; cursor: not-allowed; }
+.run-state { align-self: center; font-size: 13px; color: var(--muted); }
+.run-state.on { color: var(--accent); font-weight: 600; }

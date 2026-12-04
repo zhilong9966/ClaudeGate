@@ -26,10 +26,25 @@ export default function Home({ appId, appName, active }: { appId: string; appNam
   const [checking, setChecking] = useState(false);
   const [msg, setMsg] = useState("");
   const [guard, setGuard] = useState("");
+  // 应用是否在运行：null = 还没查到
+  const [running, setRunning] = useState<boolean | null>(null);
+  const [launching, setLaunching] = useState(false);
+  const [killing, setKilling] = useState(false);
+
+  const refreshRunning = () => api.appRunning(appId).then(setRunning).catch(() => {});
+
+  // 当前标签显示时每 3 秒刷新一次运行状态
+  useEffect(() => {
+    if (!active) return;
+    refreshRunning();
+    const t = setInterval(refreshRunning, 3000);
+    return () => clearInterval(t);
+  }, [active, appId]);
 
   useEffect(() => {
     const un = listen<{ app_id: string; kind: string; message: string }>("guard", (e) => {
       if (e.payload.app_id !== appId) return;
+      refreshRunning();
       const time = new Date().toLocaleTimeString();
       if (e.payload.kind === "killed") {
         setGuard(`⚠ ${time} 网络异常，已自动终止 ${appName}：${e.payload.message}`);
@@ -74,17 +89,28 @@ export default function Home({ appId, appName, active }: { appId: string; appNam
   }
 
   async function launch() {
-    try { setMsg(await api.launch(appId)); } catch (e) { setMsg("启动失败：" + e); }
+    setLaunching(true);
+    try {
+      setMsg(await api.launch(appId));
+      // 应用启动需要一点时间，稍后多查几次
+      for (const ms of [800, 2000, 4000]) setTimeout(refreshRunning, ms);
+    } catch (e) { setMsg("启动失败：" + e); }
+    setLaunching(false);
   }
 
   async function kill() {
+    setKilling(true);
     try {
       const r = await api.kill(appId);
       setMsg(`已结束 ${r.killed.length} 个进程` + (r.remaining.length ? `，残留 ${r.remaining.length} 个：${r.remaining.map((p) => p.name + "#" + p.pid).join(", ")}` : "，无残留"));
       setGuard("");
     } catch (e) { setMsg("关闭失败：" + e); }
+    setKilling(false);
+    refreshRunning();
   }
 
+  // 启动按钮可用：未运行、检测通过、不在启动中
+  const canStart = running === false && !!report?.can_launch && !launching;
   const f = report?.facts;
   const failed = report?.checks.filter((c) => c.required && c.status !== "pass") ?? [];
   const byId = (id: string): CheckResult | undefined => report?.checks.find((c) => c.id === id);
@@ -95,12 +121,20 @@ export default function Home({ appId, appName, active }: { appId: string; appNam
         <button className="btn primary" disabled={checking} onClick={start}>
           {checking ? "检测中…" : report ? "重新检测" : "开始检测"}
         </button>
-        {report?.can_launch && (
-          <button className={`btn launch launch-${appId}`} onClick={launch} title="所有硬性条件已通过">
-            <span className="launch-icon">{ICON[appId] ?? "●"}</span> 启动 {appName}
-          </button>
-        )}
-        <button className="btn danger" onClick={kill}>关闭 {appName}（结束全部进程）</button>
+        <button
+          className={`btn launch ${canStart ? "on" : "off"}`}
+          disabled={!canStart}
+          onClick={launch}
+          title={running ? `${appName} 已在运行` : !report ? "请先完成检测" : !report.can_launch ? "硬性条件未通过" : "所有硬性条件已通过"}
+        >
+          <span className="launch-icon">{ICON[appId] ?? "●"}</span>
+          {running ? `${appName} 运行中` : launching ? "启动中…" : !report ? `启动 ${appName}（请先检测）` : `启动 ${appName}`}
+        </button>
+        <button className={`btn stop ${running ? "on" : "off"}`} disabled={!running || killing} onClick={kill}
+          title={running ? "结束该应用的全部进程" : `${appName} 未在运行`}>
+          {killing ? "关闭中…" : `关闭 ${appName}（结束全部进程）`}
+        </button>
+        <span className={running ? "run-state on" : "run-state"}>{running === null ? "" : running ? "● 运行中" : "○ 未运行"}</span>
       </section>
       {msg && <div className="notice">{msg}</div>}
       {guard && <div className="notice guard">{guard}</div>}
