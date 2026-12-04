@@ -168,8 +168,12 @@ pub fn evaluate(app: &AppProfile, f: Facts) -> Report {
     });
 
     c.check("ipv6_leak", "IPv6 泄露", |r| {
-        let v6 = f.ipv6.as_ref()?;
-        Some(crate::detect::ipv6::judge(v6, &r.list("blocked_countries"), r.bool("fail_on_any_ipv6", false)))
+        let mut v6 = f.ipv6.clone()?;
+        // 应用出口检测本身拿到的就是 IPv6 → 应用流量确实走了 IPv6
+        if let Some(ip) = &egress_ip {
+            crate::detect::ipv6::observe_app_egress(&mut v6, ip, egress_cc.as_deref().unwrap_or(""));
+        }
+        Some(crate::detect::ipv6::judge(&v6, &r.list("blocked_countries"), r.bool("fail_on_any_ipv6", false)))
     });
 
     c.check("ip_consistent", "出口一致性", |r| {

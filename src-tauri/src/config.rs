@@ -80,6 +80,8 @@ pub struct Guard {
     pub notify: bool,
     /// 网卡 / IP / 路由一变化就立即复检（不等快速复检间隔）
     pub recheck_on_network_change: bool,
+    /// 运行中网速慢 / 暂时连不上（可用性、服务状态）也终止。默认关：这类问题不暴露身份，只提醒
+    pub kill_on_slow: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -297,6 +299,7 @@ impl Default for Guard {
             monitor_external_launch: true,
             notify: true,
             recheck_on_network_change: true,
+            kill_on_slow: false,
         }
     }
 }

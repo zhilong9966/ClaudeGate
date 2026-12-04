@@ -51,6 +51,8 @@ export default function Home({ appId, appName, active }: { appId: string; appNam
         setReport(null);
       } else if (e.payload.kind === "ok") {
         setGuard(`🛡 守护中 · ${appName} 出口 ${e.payload.message} 正常（${time} 复检）`);
+      } else if (e.payload.kind === "warn") {
+        setGuard(`⚠ ${time} ${e.payload.message}`);
       } else if (e.payload.kind === "stopped") {
         setGuard(e.payload.message ? `${appName} 已退出，守护结束` : "");
       } else setGuard(`🛡 ${e.payload.message}`);

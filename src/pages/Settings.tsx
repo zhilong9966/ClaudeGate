@@ -97,6 +97,7 @@ export default function Settings({ onSaved }: { onSaved: () => void }) {
             <Check label="也监控不是通过 PureGate 启动的应用（发现后立即完整检测，不通过就终止）" v={cfg.general.guard.monitor_external_launch} on={(v) => up((c) => { c.general.guard.monitor_external_launch = v; })} />
             <Check label="终止时弹系统通知" v={cfg.general.guard.notify} on={(v) => up((c) => { c.general.guard.notify = v; })} />
             <Check label="网卡 / IP / 路由一变化就立即复检（VPN 断开马上发现，不等间隔）" v={cfg.general.guard.recheck_on_network_change} on={(v) => up((c) => { c.general.guard.recheck_on_network_change = v; })} />
+            <Check label="网速慢 / 暂时连不上也终止（默认关：这类问题不暴露身份，只提醒；启动前检测仍要求达标）" v={cfg.general.guard.kill_on_slow} on={(v) => up((c) => { c.general.guard.kill_on_slow = v; })} />
             <FirewallPanel cfg={cfg} up={up} />
             <h3>日志</h3>
             <p className="sub">记录启动、每次检测的每一项结果、启动 / 关闭的进程、守护触发、离线库更新和错误。每天一个文件：claudegate-日期.log。保存后立即生效。</p>

@@ -22,8 +22,9 @@ pub struct Ipv6Facts {
     pub app_domain: String,
     /// 应用域名的 AAAA 记录（系统 DNS）
     pub app_aaaa: Vec<String>,
-    /// 强制走 IPv6 访问应用域名时，应用侧看到的出口
+    /// 强制走 IPv6 访问应用域名时，应用侧看到的出口（也可能来自应用出口检测本身就走了 IPv6）
     pub app_egress: String,
+    pub app_egress_country: String,
 }
 
 /// 公网单播地址 2000::/3（排除本地链路、ULA、文档地址等）
@@ -84,11 +85,18 @@ pub async fn detect(client: &reqwest::Client, cfg: &AppConfig, app: &AppProfile)
             f.app_aaaa = addrs.filter(|a| a.is_ipv6()).map(|a| a.ip().to_string()).collect();
             f.app_aaaa.dedup();
         }
-        if let (Some(first), true) = (f.app_aaaa.first(), !f.egress.is_empty() && app.egress.mode == "cf_trace") {
+        // 不能以「通用 IPv6 探测不通」为前提：实测出现过 Cloudflare IPv6 地址不通、但应用域名走 IPv6 直连成功的情况
+        if let (Some(first), true) = (f.app_aaaa.first(), app.egress.mode == "cf_trace") {
             if let Ok(ip) = first.parse::<IpAddr>() {
                 if let Ok(c6) = crate::http::client_resolving(&cfg.network, &f.app_domain, SocketAddr::new(ip, 443)) {
                     if let Ok(r) = c6.get(format!("https://{}/cdn-cgi/trace", f.app_domain)).timeout(timeout).send().await {
                         f.app_egress = r.text().await.map(|b| trace_ip(&b)).unwrap_or_default();
+                    }
+                    if f.app_egress.parse::<Ipv6Addr>().is_err() {
+                        f.app_egress.clear();
+                    }
+                    if !f.app_egress.is_empty() {
+                        f.app_egress_country = crate::detect::localdb::country(cfg, &f.app_egress).unwrap_or_default();
                     }
                 }
             }
@@ -97,25 +105,38 @@ pub async fn detect(client: &reqwest::Client, cfg: &AppConfig, app: &AppProfile)
     f
 }
 
-/// 判定（纯函数）：返回 (是否通过, 说明)
+/// 应用出口检测本身就拿到了 IPv6（说明应用流量实际走了 IPv6），把它记为应用侧 IPv6 出口
+pub fn observe_app_egress(f: &mut Ipv6Facts, ip: &str, country: &str) {
+    if f.app_egress.is_empty() && ip.parse::<Ipv6Addr>().is_ok() {
+        f.app_egress = ip.to_string();
+        f.app_egress_country = country.to_string();
+    }
+}
+
+/// 判定（纯函数）：返回 (是否通过, 说明)。
+/// 两个来源任一发现 IPv6 出口落在禁止地区就判失败：通用探测（Cloudflare IPv6 地址）、应用域名实际走 IPv6。
 pub fn judge(f: &Ipv6Facts, blocked: &[String], fail_on_any_ipv6: bool) -> (bool, String) {
     let local = if f.local_addrs.is_empty() { "本机无公网 IPv6".to_string() } else { format!("本机有 {} 个公网 IPv6 地址", f.local_addrs.len()) };
-    if f.egress.is_empty() {
+    let domain = if f.app_domain.is_empty() { "应用域名".to_string() } else { f.app_domain.clone() };
+    let found: Vec<(&str, String, String)> = [
+        (f.egress.as_str(), f.egress_country.to_uppercase(), "通用 IPv6 探测".to_string()),
+        (f.app_egress.as_str(), f.app_egress_country.to_uppercase(), format!("{domain} 实际走 IPv6")),
+    ]
+    .into_iter()
+    .filter(|(ip, _, _)| !ip.is_empty())
+    .collect();
+    if found.is_empty() {
         return (true, format!("IPv6 出站不通，不会经 IPv6 泄露（{local}）"));
     }
-    let aaaa = if f.app_aaaa.is_empty() {
-        format!("{} 无 AAAA 记录", f.app_domain)
-    } else {
-        format!("{} 有 AAAA 记录，应用会优先走 IPv6", f.app_domain)
-    };
-    let cc = f.egress_country.to_uppercase();
-    if blocked.iter().any(|b| b.eq_ignore_ascii_case(&cc)) {
-        return (false, format!("IPv6 直连泄露：出口 {}（{cc}）；{aaaa}", f.egress));
+    let desc = |(ip, cc, src): &(&str, String, String)| format!("{src}：{ip}（{}）", if cc.is_empty() { "地区未知" } else { cc });
+    if let Some(bad) = found.iter().find(|(_, cc, _)| blocked.iter().any(|b| b.eq_ignore_ascii_case(cc))) {
+        return (false, format!("IPv6 直连泄露 —— {}", desc(bad)));
     }
+    let all = found.iter().map(desc).collect::<Vec<_>>().join("；");
     if fail_on_any_ipv6 {
-        return (false, format!("存在 IPv6 出口 {}（{cc}），已设置为不允许任何 IPv6；{aaaa}", f.egress));
+        return (false, format!("存在 IPv6 出口（已设置为不允许任何 IPv6）—— {all}"));
     }
-    (true, format!("IPv6 出口 {}（{}），未落在禁止地区；{aaaa}", f.egress, if cc.is_empty() { "地区未知" } else { &cc }))
+    (true, format!("IPv6 出口未落在禁止地区 —— {all}"))
 }
 
 #[cfg(test)]
@@ -141,6 +162,16 @@ mod tests {
         let leak = Ipv6Facts { egress: "240e::1".into(), egress_country: "CN".into(), app_domain: "claude.ai".into(), ..Default::default() };
         let (ok, msg) = judge(&leak, &cn, false);
         assert!(!ok && msg.contains("泄露"));
+
+        // 12-01 实测场景：通用探测不通，但应用域名实际走了电信 IPv6
+        let mut real = Ipv6Facts { local_addrs: vec!["240e::1".into()], app_domain: "claude.ai".into(), ..Default::default() };
+        observe_app_egress(&mut real, "240e:b8f:1252:3301:8961:918c:e1fe:868f", "CN");
+        let (ok, msg) = judge(&real, &cn, false);
+        assert!(!ok && msg.contains("claude.ai 实际走 IPv6"), "{msg}");
+        // IPv4 出口不会被当成 IPv6
+        let mut v4 = Ipv6Facts::default();
+        observe_app_egress(&mut v4, "66.227.98.150", "US");
+        assert!(judge(&v4, &cn, false).0);
 
         let us = Ipv6Facts { egress: "2600::1".into(), egress_country: "US".into(), ..Default::default() };
         assert!(judge(&us, &cn, false).0);

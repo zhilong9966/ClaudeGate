@@ -21,7 +21,7 @@ export interface Facts {
   udp?: { ip: string; server: string; country_code: string };
   ipv6?: {
     local_addrs: string[]; egress: string; egress_country: string; egress_error: string;
-    app_domain: string; app_aaaa: string[]; app_egress: string;
+    app_domain: string; app_aaaa: string[]; app_egress: string; app_egress_country: string;
   };
   device: { timezone: string; locales: string[]; os: string; arch: string };
   custom: {
@@ -75,7 +75,7 @@ export interface AppConfig {
     guard: {
       enabled: boolean; interval_sec: number; kill_on_ip_change: boolean; kill_on_fail: boolean;
       fail_threshold: number; full_check_minutes: number; monitor_external_launch: boolean; notify: boolean;
-      recheck_on_network_change: boolean;
+      recheck_on_network_change: boolean; kill_on_slow: boolean;
     };
     log: { dir: string; level: string; retention_days: number };
   };

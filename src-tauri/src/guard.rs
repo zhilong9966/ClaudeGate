@@ -39,6 +39,13 @@ impl AppGuard {
     }
 }
 
+/// 运行期守护里，哪些检测项未通过会导致终止。
+/// 可用性（网速慢 / 暂时连不上）和官方服务状态不会暴露身份，只提醒不终止；
+/// 它们在启动前检测里照样是硬性条件。
+pub fn is_safety_check(id: &str) -> bool {
+    !(id.starts_with("avail:") || id == "service_status")
+}
+
 /// 出口 IP 所在地区是否违反该应用的「支持地区」规则
 pub fn region_violation(app: &AppProfile, country: &str) -> Option<String> {
     let rule = app.rule("region")?;
@@ -287,8 +294,20 @@ async fn tick(handle: &AppHandle) {
             let facts = crate::detect::collect(&cfg, profile).await;
             let rep = crate::rules::evaluate(profile, facts);
             ag.last_full = Some(Instant::now());
-            if rep.can_launch {
-                log::info!("[{id}] 完整复检通过");
+            // 未通过的硬性项分两类：安全相关的才终止；网速 / 可达性只提醒（除非设置了慢也终止）
+            let (safety, quality): (Vec<_>, Vec<_>) = rep
+                .checks
+                .iter()
+                .filter(|c| c.required && c.status != crate::rules::Status::Pass)
+                .partition(|c| is_safety_check(&c.id) || g.kill_on_slow);
+            let fmt = |v: &[&crate::rules::CheckResult]| v.iter().map(|c| format!("{}（{}）", c.title, c.message)).collect::<Vec<_>>().join("；");
+            if !quality.is_empty() {
+                let q = fmt(&quality);
+                log::warn!("[{id}] 完整复检：{q} —— 属于网速 / 可达性问题，不影响安全，不终止");
+                emit(handle, &id, "warn", format!("网络较慢：{q}（不影响安全，未终止）"));
+            }
+            if safety.is_empty() {
+                log::info!("[{id}] 完整复检通过（安全相关项全部通过）");
                 let newly = st.fw.lock().unwrap().authorized.insert(id.clone());
                 if newly {
                     fw_sync(handle).await;
@@ -297,13 +316,7 @@ async fn tick(handle: &AppHandle) {
                     ag.baseline = rep.facts.egress.as_ref().map(|e| e.ip.clone());
                 }
             } else {
-                let failed: Vec<String> = rep
-                    .checks
-                    .iter()
-                    .filter(|c| c.required && c.status != crate::rules::Status::Pass)
-                    .map(|c| format!("{}（{}）", c.title, c.message))
-                    .collect();
-                reason = Some(format!("完整复检未通过：{}", failed.join("；")));
+                reason = Some(format!("完整复检未通过：{}", fmt(&safety)));
             }
             st.reports.lock().unwrap().insert(id.clone(), rep);
         }
@@ -379,6 +392,16 @@ mod tests {
         decide_quick(&mut g, &cfg, &app, Err("timeout".into()));
         decide_quick(&mut g, &cfg, &app, ok("1.1.1.1", "US"));
         assert_eq!(decide_quick(&mut g, &cfg, &app, Err("timeout".into())), None);
+    }
+
+    #[test]
+    fn safety_classification() {
+        for id in ["egress_ip", "region", "trust_score", "dns_leak", "ipv6_leak", "egress_allowlist", "tor", "abuser"] {
+            assert!(is_safety_check(id), "{id} 应属于安全项");
+        }
+        for id in ["avail:claude.ai", "avail:anthropic.com", "service_status"] {
+            assert!(!is_safety_check(id), "{id} 不应导致终止");
+        }
     }
 
     #[test]

@@ -212,24 +212,34 @@ pub fn score(r: &Risk) -> u64 {
 
 pub fn lookup(cfg: &AppConfig, ip: &str) -> anyhow::Result<Risk> {
     let d = dir(&cfg.network.local_db);
-    let addr: Ipv4Addr = ip.parse().map_err(|_| anyhow::anyhow!("暂只支持 IPv4: {ip}"))?;
+    let addr: std::net::IpAddr = ip.parse().map_err(|_| anyhow::anyhow!("不是有效的 IP 地址: {ip}"))?;
+    // 机房 / VPN / Tor / 滥用列表只有 IPv4；IPv6 出口只能查国家、ASN，机房靠 ASN 关键词判断
+    let v4: Option<Ipv4Addr> = match addr {
+        std::net::IpAddr::V4(a) => Some(a),
+        std::net::IpAddr::V6(_) => None,
+    };
     let (country_code, country) =
-        country_lookup(&d, addr.into()).ok_or_else(|| anyhow::anyhow!("国家库缺失或查询失败（目录 {}）", d.display()))?;
-    let asn = asn_lookup(&d, addr.into());
+        country_lookup(&d, addr).ok_or_else(|| anyhow::anyhow!("国家库缺失或查询失败（目录 {}）", d.display()))?;
+    let asn = asn_lookup(&d, addr);
     // 机房判定：IP 段列表命中，或 ASN 组织名含云 / 机房关键词
     let org = asn.as_ref().map(|a| a.1.to_ascii_lowercase()).unwrap_or_default();
     let asn_hosting = !org.is_empty()
         && cfg.network.local_db.hosting_asn_keywords.iter().any(|k| !k.is_empty() && org.contains(&k.to_ascii_lowercase()));
-    let is_datacenter = in_list(&d, "datacenter.txt", addr).map(|hit| hit || asn_hosting);
-    let is_vpn = in_list(&d, "vpn.txt", addr);
-    let is_tor = in_list(&d, "tor.txt", addr);
-    let is_abuser = in_list(&d, "abuse.txt", addr);
-    let is_residential = match (is_datacenter, is_vpn, is_tor) {
-        (Some(dc), Some(v), Some(t)) => Some(!dc && !v && !t),
+    let list = |file: &str| v4.and_then(|a| in_list(&d, file, a));
+    let is_datacenter = match v4 {
+        Some(a) => in_list(&d, "datacenter.txt", a).map(|hit| hit || asn_hosting),
+        None => asn.as_ref().map(|_| asn_hosting),
+    };
+    let is_vpn = list("vpn.txt");
+    let is_tor = list("tor.txt");
+    let is_abuser = list("abuse.txt");
+    let is_residential = match (is_datacenter, is_vpn, is_tor, v4) {
+        (Some(dc), Some(v), Some(t), _) => Some(!dc && !v && !t),
+        (Some(dc), _, _, None) => Some(!dc),
         _ => None,
     };
     let mut r = Risk {
-        provider: "本地离线库".into(),
+        provider: if v4.is_some() { "本地离线库".into() } else { "本地离线库（IPv6 仅国家 / ASN）".into() },
         ip: ip.into(),
         country,
         country_code,
@@ -287,7 +297,7 @@ mod live {
         let dir = std::env::temp_dir().join("claudegate-test-geo");
         cfg.network.local_db.dir = dir.to_string_lossy().into_owned();
         let tor = std::fs::read_to_string(dir.join("tor.txt")).unwrap().lines().next().unwrap().trim().to_string();
-        for ip in ["66.227.98.150", "8.8.8.8", "104.16.0.1", tor.as_str()] {
+        for ip in ["66.227.98.150", "8.8.8.8", "104.16.0.1", tor.as_str(), "240e:b8f:1252:3301::1", "2606:4700:4700::1111"] {
             let r = super::lookup(&cfg, ip).unwrap();
             println!(
                 "{ip}: {} AS{:?} {} | dc={:?} vpn={:?} tor={:?} abuse={:?} residential={:?} score={:?}",
