@@ -18,6 +18,9 @@ pub struct CheckResult {
     pub status: Status,
     pub required: bool,
     pub message: String,
+    /// 没拿到数据（检测服务超时 / 无响应），不代表检测出问题。运行期守护据此只提醒、不终止。
+    #[serde(default)]
+    pub no_data: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -37,20 +40,20 @@ impl<'a> Ctx<'a> {
     /// 检测项启用时执行 f；f 返回 (是否通过, 说明)。None 表示无数据。
     fn check(&mut self, id: &str, title: &str, f: impl FnOnce(&CheckRule) -> Option<(bool, String)>) {
         let Some(rule) = self.app.rule(id) else { return };
-        let (status, message) = match f(rule) {
-            Some((true, m)) => (Status::Pass, m),
-            Some((false, m)) => (if rule.required { Status::Fail } else { Status::Warn }, m),
+        let (status, message, no_data) = match f(rule) {
+            Some((true, m)) => (Status::Pass, m, false),
+            Some((false, m)) => (if rule.required { Status::Fail } else { Status::Warn }, m, false),
             None => {
                 let strict = rule.bool("fail_when_no_data", false);
-                (if strict && rule.required { Status::Fail } else { Status::Warn }, "无数据".into())
+                (if strict && rule.required { Status::Fail } else { Status::Warn }, "无数据".into(), true)
             }
         };
-        self.out.push(CheckResult { id: id.into(), title: title.into(), status, required: rule.required, message });
+        self.out.push(CheckResult { id: id.into(), title: title.into(), status, required: rule.required, message, no_data });
     }
 
     fn push(&mut self, id: String, title: String, ok: bool, required: bool, message: String) {
         let status = if ok { Status::Pass } else if required { Status::Fail } else { Status::Warn };
-        self.out.push(CheckResult { id, title, status, required, message });
+        self.out.push(CheckResult { id, title, status, required, message, no_data: false });
     }
 }
 
@@ -77,6 +80,12 @@ pub fn evaluate(app: &AppProfile, f: Facts) -> Report {
             None => (false, format!("获取失败: {}", f.egress_error.clone().unwrap_or_default())),
         })
     });
+    // 启动前仍是硬失败；但对运行期守护来说「没取到」属于无数据，交给快速复检的连续失败计数去判断
+    if f.egress.is_none() {
+        if let Some(last) = c.out.last_mut().filter(|x| x.id == "egress_ip") {
+            last.no_data = true;
+        }
+    }
 
     // 白名单为空时不出现这一项
     if let Some(ip) = egress_ip.clone() {

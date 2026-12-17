@@ -46,6 +46,22 @@ pub fn is_safety_check(id: &str) -> bool {
     !(id.starts_with("avail:") || id == "service_status")
 }
 
+/// 把完整复检里未通过的硬性项分成三类：(安全问题 → 终止, 网速 / 可达性 → 提醒, 无数据 → 提醒)。
+/// 「无数据」= 检测服务超时或没响应，并没有检测出问题，终止只会造成误杀。
+pub fn classify(checks: &[crate::rules::CheckResult], kill_on_slow: bool) -> (Vec<&crate::rules::CheckResult>, Vec<&crate::rules::CheckResult>, Vec<&crate::rules::CheckResult>) {
+    let (mut safety, mut quality, mut nodata) = (vec![], vec![], vec![]);
+    for c in checks.iter().filter(|c| c.required && c.status != crate::rules::Status::Pass) {
+        if c.no_data {
+            nodata.push(c);
+        } else if is_safety_check(&c.id) || kill_on_slow {
+            safety.push(c);
+        } else {
+            quality.push(c);
+        }
+    }
+    (safety, quality, nodata)
+}
+
 /// 出口 IP 所在地区是否违反该应用的「支持地区」规则
 pub fn region_violation(app: &AppProfile, country: &str) -> Option<String> {
     let rule = app.rule("region")?;
@@ -270,7 +286,7 @@ async fn tick(handle: &AppHandle) {
                 let cc = crate::detect::iprisk::country_of(&client, &cfg, &e.ip).await.unwrap_or_else(|| e.loc.clone());
                 Ok((e.ip, cc))
             }
-            Err(e) => Err(e.to_string()),
+            Err(e) => Err(format!("{e:#}")),
         };
         let mut reason = decide_quick(&mut ag, &g, profile, obs);
 
@@ -294,13 +310,13 @@ async fn tick(handle: &AppHandle) {
             let facts = crate::detect::collect(&cfg, profile).await;
             let rep = crate::rules::evaluate(profile, facts);
             ag.last_full = Some(Instant::now());
-            // 未通过的硬性项分两类：安全相关的才终止；网速 / 可达性只提醒（除非设置了慢也终止）
-            let (safety, quality): (Vec<_>, Vec<_>) = rep
-                .checks
-                .iter()
-                .filter(|c| c.required && c.status != crate::rules::Status::Pass)
-                .partition(|c| is_safety_check(&c.id) || g.kill_on_slow);
+            let (safety, quality, nodata) = classify(&rep.checks, g.kill_on_slow);
             let fmt = |v: &[&crate::rules::CheckResult]| v.iter().map(|c| format!("{}（{}）", c.title, c.message)).collect::<Vec<_>>().join("；");
+            if !nodata.is_empty() {
+                let q = fmt(&nodata);
+                log::warn!("[{id}] 完整复检：{q} —— 检测服务没返回数据，不代表有问题，不终止（出口 IP 仍由快速复检持续确认）");
+                emit(handle, &id, "warn", format!("部分检测暂时没取到数据：{q}（未终止）"));
+            }
             if !quality.is_empty() {
                 let q = fmt(&quality);
                 log::warn!("[{id}] 完整复检：{q} —— 属于网速 / 可达性问题，不影响安全，不终止");
@@ -308,7 +324,9 @@ async fn tick(handle: &AppHandle) {
             }
             if safety.is_empty() {
                 log::info!("[{id}] 完整复检通过（安全相关项全部通过）");
-                let newly = st.fw.lock().unwrap().authorized.insert(id.clone());
+                // 连出口 IP 都没取到时不授权联网，等下一次复检确认后再放行
+                let egress_known = !nodata.iter().any(|c| c.id == "egress_ip");
+                let newly = egress_known && st.fw.lock().unwrap().authorized.insert(id.clone());
                 if newly {
                     fw_sync(handle).await;
                 }
@@ -383,8 +401,9 @@ mod tests {
 
     #[test]
     fn failures_respect_threshold() {
-        let (cfg, app) = (Guard::default(), claude_profile()); // 默认连续 2 次
+        let (cfg, app) = (Guard::default(), claude_profile()); // 默认连续 3 次
         let mut g = AppGuard::launched("1.1.1.1".into());
+        assert_eq!(decide_quick(&mut g, &cfg, &app, Err("timeout".into())), None);
         assert_eq!(decide_quick(&mut g, &cfg, &app, Err("timeout".into())), None);
         assert!(decide_quick(&mut g, &cfg, &app, Err("timeout".into())).is_some());
         // 中间成功一次会清零
@@ -402,6 +421,52 @@ mod tests {
         for id in ["avail:claude.ai", "avail:anthropic.com", "service_status"] {
             assert!(!is_safety_check(id), "{id} 不应导致终止");
         }
+    }
+
+    fn chk(id: &str, status: crate::rules::Status, no_data: bool) -> crate::rules::CheckResult {
+        crate::rules::CheckResult { id: id.into(), title: id.into(), status, required: true, message: String::new(), no_data }
+    }
+
+    #[test]
+    fn no_data_never_kills() {
+        use crate::rules::Status::*;
+        let checks = vec![
+            chk("dns_leak", Warn, true),
+            chk("egress_ip", Fail, true),
+            chk("region", Fail, true),
+            chk("avail:claude.ai", Fail, false),
+            chk("ipv6_leak", Pass, false),
+        ];
+        let (safety, quality, nodata) = classify(&checks, false);
+        assert!(safety.is_empty(), "无数据不应算安全问题");
+        assert_eq!(quality.len(), 1);
+        assert_eq!(nodata.len(), 3);
+        // 慢也终止只影响网速项，不影响无数据
+        let (safety, _, nodata) = classify(&checks, true);
+        assert_eq!(safety.iter().map(|c| c.id.as_str()).collect::<Vec<_>>(), ["avail:claude.ai"]);
+        assert_eq!(nodata.len(), 3);
+    }
+
+    #[test]
+    fn real_leak_still_kills() {
+        use crate::rules::Status::*;
+        let checks = vec![chk("dns_leak", Fail, false), chk("udp_leak", Warn, true)];
+        let (safety, _, nodata) = classify(&checks, false);
+        assert_eq!(safety.iter().map(|c| c.id.as_str()).collect::<Vec<_>>(), ["dns_leak"]);
+        assert_eq!(nodata.len(), 1);
+    }
+
+    #[test]
+    fn empty_facts_are_no_data() {
+        let rep = crate::rules::evaluate(&claude_profile(), crate::detect::Facts::default());
+        for id in ["egress_ip", "dns_leak"] {
+            if let Some(c) = rep.checks.iter().find(|c| c.id == id) {
+                assert!(c.no_data, "{id} 没取到数据时应标记 no_data");
+            }
+        }
+        assert!(!rep.can_launch, "启动前检测仍应拦住出口未知的情况");
+        let (safety, _, _) = classify(&rep.checks, false);
+        assert!(safety.is_empty(), "什么都没取到时守护不应终止：{:?}", safety.iter().map(|c| &c.id).collect::<Vec<_>>());
     }
 
     #[test]

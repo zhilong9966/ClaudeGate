@@ -1,6 +1,6 @@
 export type Status = "pass" | "warn" | "fail";
 
-export interface CheckResult { id: string; title: string; status: Status; required: boolean; message: string }
+export interface CheckResult { id: string; title: string; status: Status; required: boolean; message: string; no_data?: boolean }
 export interface Trace { ip: string; loc: string; colo: string; warp: string; host: string }
 export interface Egress { ip: string; loc: string; colo: string; vendor_subnet: string; mode: string }
 export interface Risk {

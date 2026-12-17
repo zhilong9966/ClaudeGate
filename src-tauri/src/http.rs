@@ -31,3 +31,18 @@ pub fn client_resolving(net: &Network, host: &str, addr: std::net::SocketAddr) -
     }
     Ok(b.build()?)
 }
+
+/// 把错误连同底层原因一起展开（reqwest 的 Display 只有「error sending request for url」，看不出是超时、连接被拒还是 TLS）
+pub fn err_chain(e: &(dyn std::error::Error + 'static)) -> String {
+    let mut s = e.to_string();
+    let mut cur = e.source();
+    while let Some(c) = cur {
+        let m = c.to_string();
+        if !s.contains(&m) {
+            s.push_str(": ");
+            s.push_str(&m);
+        }
+        cur = c.source();
+    }
+    s
+}

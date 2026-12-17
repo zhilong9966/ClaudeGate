@@ -59,9 +59,9 @@ pub async fn collect(cfg: &AppConfig, app: &AppProfile) -> Facts {
             }
         },
         async { if on("service_status") && !app.status_url.is_empty() { status::fetch(&client, &app.status_url).await.ok() } else { None } },
-        async { if on("dns_leak") { dns_leak::detect(&client, cfg, app).await.map_err(|e| log::warn!("[{}] DNS 泄露检测失败: {e}", app.id)).ok() } else { None } },
+        async { if on("dns_leak") { dns_leak::detect(&client, cfg, app).await.map_err(|e| log::warn!("[{}] DNS 泄露检测失败: {e:#}", app.id)).ok() } else { None } },
         async { if on("ipv6_leak") { Some(ipv6::detect(&client, cfg, app).await) } else { None } },
-        async { if on("udp_leak") { stun::detect(&ep.stun, cfg.network.timeout_ms).await.map_err(|e| log::warn!("[{}] UDP 出口检测失败: {e}", app.id)).ok() } else { None } },
+        async { if on("udp_leak") { stun::detect(&ep.stun, cfg.network.timeout_ms).await.map_err(|e| log::warn!("[{}] UDP 出口检测失败: {e:#}", app.id)).ok() } else { None } },
     );
     let cf = cf.ok();
 
@@ -69,8 +69,8 @@ pub async fn collect(cfg: &AppConfig, app: &AppProfile) -> Facts {
     let (egress, egress_error) = match egress::fetch(&client, &app.egress, cf.as_ref()).await {
         Ok(e) => (Some(e), None),
         Err(e) => {
-            log::warn!("[{}] 出口 IP 获取失败: {e}", app.id);
-            (None, Some(e.to_string()))
+            log::warn!("[{}] 出口 IP 获取失败: {e:#}", app.id);
+            (None, Some(format!("{e:#}")))
         }
     };
 

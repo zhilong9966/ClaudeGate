@@ -294,7 +294,7 @@ impl Default for Guard {
             interval_sec: 15,
             kill_on_ip_change: true,
             kill_on_fail: true,
-            fail_threshold: 2,
+            fail_threshold: 3,
             full_check_minutes: 5,
             monitor_external_launch: true,
             notify: true,
