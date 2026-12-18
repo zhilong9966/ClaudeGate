@@ -270,7 +270,7 @@ systemctl restart puregate-probe             # 改了 /etc/puregate-probe/env �
 install -m 0755 /root/puregate-probe /usr/local/bin/puregate-probe && systemctl restart puregate-probe
 ```
 
-**全部参数**（`puregate-probe -h`）：
+**全部参数**（`puregate-probe -h`；要加参数时写到 `/etc/puregate-probe/env` 的 `EXTRA_ARGS=` 里）：
 
 | 参数 | 默认 | 说明 |
 |---|---|---|
