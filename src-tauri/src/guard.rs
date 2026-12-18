@@ -17,6 +17,23 @@ pub struct GuardEvent {
     /// watching（开始守护）| ok（复检正常）| killed（已终止）| stopped（应用已退出）
     pub kind: String,
     pub message: String,
+    /// killed 时：导致终止的检测项 id（首页据此把对应的核心状态标红）
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub failed: Vec<String>,
+    /// 本轮做了完整复检时附上最新报告，首页核心状态随之刷新
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub report: Option<crate::rules::Report>,
+}
+
+/// 终止决定：原因 + 触发的检测项 id
+#[derive(Debug, Clone, PartialEq)]
+pub struct Kill {
+    pub reason: String,
+    pub checks: Vec<String>,
+}
+
+fn kill(reason: String, check: &str) -> Option<Kill> {
+    Some(Kill { reason, checks: vec![check.into()] })
 }
 
 /// 单个应用的守护状态
@@ -82,13 +99,13 @@ pub fn region_violation(app: &AppProfile, country: &str) -> Option<String> {
 
 /// 快速复检的判定（纯函数，便于测试）。返回 Some(原因) 表示应终止。
 /// obs = Ok((出口 IP, 国家码)) 或 Err(错误信息)
-pub fn decide_quick(g: &mut AppGuard, cfg: &GuardCfg, app: &AppProfile, obs: Result<(String, String), String>) -> Option<String> {
+pub fn decide_quick(g: &mut AppGuard, cfg: &GuardCfg, app: &AppProfile, obs: Result<(String, String), String>) -> Option<Kill> {
     match obs {
         Err(e) => {
             g.fails += 1;
             let threshold = cfg.fail_threshold.max(1);
             if cfg.kill_on_fail && g.fails >= threshold {
-                Some(format!("出口 IP 连续 {} 次获取失败（{e}）", g.fails))
+                kill(format!("出口 IP 连续 {} 次获取失败（{e}）", g.fails), "egress_ip")
             } else {
                 log::warn!("[{}] 出口 IP 获取失败 {}/{threshold}：{e}", app.id, g.fails);
                 None
@@ -97,11 +114,11 @@ pub fn decide_quick(g: &mut AppGuard, cfg: &GuardCfg, app: &AppProfile, obs: Res
         Ok((ip, country)) => {
             g.fails = 0;
             if let Some(r) = region_violation(app, &country) {
-                return Some(format!("{r}（{ip}）"));
+                return kill(format!("{r}（{ip}）"), "region");
             }
             if crate::allowlist::check(app, &ip) == Some(false) {
                 if app.rule(crate::allowlist::CHECK_ID).map(|r| r.required).unwrap_or(false) {
-                    return Some(format!("出口 {ip} 不在固定 IP 白名单内"));
+                    return kill(format!("出口 {ip} 不在固定 IP 白名单内"), crate::allowlist::CHECK_ID);
                 }
                 log::warn!("[{}] 出口 {ip} 不在白名单内（非硬性，仅提醒）", app.id);
             }
@@ -110,7 +127,7 @@ pub fn decide_quick(g: &mut AppGuard, cfg: &GuardCfg, app: &AppProfile, obs: Res
                     g.baseline = Some(ip);
                     None
                 }
-                Some(b) if *b != ip && cfg.kill_on_ip_change => Some(format!("出口 IP 变化：{b} → {ip}")),
+                Some(b) if *b != ip && cfg.kill_on_ip_change => kill(format!("出口 IP 变化：{b} → {ip}"), "egress_ip"),
                 _ => None,
             }
         }
@@ -118,7 +135,11 @@ pub fn decide_quick(g: &mut AppGuard, cfg: &GuardCfg, app: &AppProfile, obs: Res
 }
 
 fn emit(app: &AppHandle, app_id: &str, kind: &str, message: String) {
-    let _ = app.emit("guard", GuardEvent { app_id: app_id.into(), kind: kind.into(), message });
+    emit_full(app, app_id, kind, message, vec![], None);
+}
+
+fn emit_full(app: &AppHandle, app_id: &str, kind: &str, message: String, failed: Vec<String>, report: Option<crate::rules::Report>) {
+    let _ = app.emit("guard", GuardEvent { app_id: app_id.into(), kind: kind.into(), message, failed, report });
 }
 
 fn notify(app: &AppHandle, title: &str, body: &str) {
@@ -297,7 +318,7 @@ async fn tick(handle: &AppHandle) {
             }
             let (ok, msg) = crate::detect::ipv6::judge(v6_cache.as_ref().unwrap(), &rule.list("blocked_countries"), rule.bool("fail_on_any_ipv6", false));
             if !ok && rule.required {
-                reason = Some(msg);
+                reason = kill(msg, "ipv6_leak");
             }
         }
 
@@ -306,6 +327,7 @@ async fn tick(handle: &AppHandle) {
             None => true,
             Some(t) => g.full_check_minutes > 0 && t.elapsed() >= Duration::from_secs(g.full_check_minutes * 60),
         };
+        let mut full_report = None;
         if reason.is_none() && due {
             let facts = crate::detect::collect(&cfg, profile).await;
             let rep = crate::rules::evaluate(profile, facts);
@@ -334,13 +356,14 @@ async fn tick(handle: &AppHandle) {
                     ag.baseline = rep.facts.egress.as_ref().map(|e| e.ip.clone());
                 }
             } else {
-                reason = Some(format!("完整复检未通过：{}", fmt(&safety)));
+                reason = Some(Kill { reason: format!("完整复检未通过：{}", fmt(&safety)), checks: safety.iter().map(|c| c.id.clone()).collect() });
             }
-            st.reports.lock().unwrap().insert(id.clone(), rep);
+            st.reports.lock().unwrap().insert(id.clone(), rep.clone());
+            full_report = Some(rep);
         }
 
         match reason {
-            Some(r) => {
+            Some(Kill { reason: r, checks }) => {
                 let r = if ag.external { format!("{r}（该应用未经 PureGate 检测启动）") } else { r };
                 log::warn!("[{id}] 网络异常，自动终止 {}：{r}", profile.name);
                 // 先用防火墙切断网络，再结束进程
@@ -359,14 +382,14 @@ async fn tick(handle: &AppHandle) {
                 if g.notify {
                     notify(handle, &format!("PureGate 已终止 {}", profile.name), &msg);
                 }
-                emit(handle, &id, "killed", msg);
+                emit_full(handle, &id, "killed", msg, checks, full_report);
                 st.guards.lock().unwrap().remove(&id);
                 st.reports.lock().unwrap().remove(&id);
             }
             None => {
                 let ip = ag.baseline.clone().unwrap_or_default();
                 log::debug!("[{id}] 守护复检正常，出口 {ip}");
-                emit(handle, &id, "ok", ip);
+                emit_full(handle, &id, "ok", ip, vec![], full_report);
                 st.guards.lock().unwrap().insert(id, ag);
             }
         }
@@ -389,14 +412,18 @@ mod tests {
         assert_eq!(decide_quick(&mut g, &cfg, &app, ok("1.1.1.1", "US")), None);
         assert_eq!(g.baseline.as_deref(), Some("1.1.1.1"));
         assert_eq!(decide_quick(&mut g, &cfg, &app, ok("1.1.1.1", "US")), None);
-        assert!(decide_quick(&mut g, &cfg, &app, ok("2.2.2.2", "US")).unwrap().contains("变化"));
+        let k = decide_quick(&mut g, &cfg, &app, ok("2.2.2.2", "US")).unwrap();
+        assert!(k.reason.contains("变化"));
+        assert_eq!(k.checks, ["egress_ip"]);
     }
 
     #[test]
     fn blocked_region_kills_even_without_change() {
         let (cfg, app) = (Guard::default(), claude_profile());
         let mut g = AppGuard::launched("3.3.3.3".into());
-        assert!(decide_quick(&mut g, &cfg, &app, ok("3.3.3.3", "CN")).unwrap().contains("受限地区"));
+        let k = decide_quick(&mut g, &cfg, &app, ok("3.3.3.3", "CN")).unwrap();
+        assert!(k.reason.contains("受限地区"));
+        assert_eq!(k.checks, ["region"]);
     }
 
     #[test]

@@ -88,3 +88,27 @@ textarea.ips { width: 280px; font-family: ui-monospace, Consolas, monospace; fon
 .btn.off, .btn.off:disabled { background: var(--line); color: var(--muted); border-color: var(--line); opacity: 1; cursor: not-allowed; }
 .run-state { align-self: center; font-size: 13px; color: var(--muted); }
 .run-state.on { color: var(--accent); font-weight: 600; }
+
+/* 首页核心状态 */
+.core-wrap { margin-bottom: 16px; }
+.core-summary { font-size: 15px; font-weight: 700; padding: 10px 14px; border-radius: 10px; margin-bottom: 12px; }
+.core-summary.ok { background: var(--ok-bg); color: var(--ok); }
+.core-summary.bad, .core-summary.killed { background: var(--bad-bg); color: var(--bad); }
+.core-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: 12px; }
+.core { background: var(--card); border: 1px solid var(--line); border-left: 4px solid var(--line); border-radius: 12px; padding: 12px 14px; display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.core-head { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+.core-title { font-size: 12px; font-weight: 700; color: var(--muted); letter-spacing: .03em; }
+.core-badge { font-size: 11px; font-weight: 700; padding: 1px 8px; border-radius: 999px; background: var(--line); color: var(--muted); white-space: nowrap; }
+.core-value { font-size: 20px; font-weight: 700; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.core-sub { font-size: 12px; color: var(--muted); overflow-wrap: anywhere; }
+.core .btn.small { align-self: flex-start; margin-top: 4px; }
+.core.ok { border-left-color: #22c55e; } .core.ok .core-badge { background: var(--ok-bg); color: var(--ok); }
+.core.warn { border-left-color: #eab308; } .core.warn .core-badge { background: var(--warn-bg); color: var(--warn); }
+.core.bad { border-left-color: #ef4444; } .core.bad .core-badge { background: var(--bad-bg); color: var(--bad); }
+.core.bad .core-sub { color: var(--bad); }
+.core.killed { border-color: #ef4444; border-left-color: #ef4444; background: var(--bad-bg); animation: alarm 1.2s ease-in-out 3; }
+.core.killed .core-badge { background: #ef4444; color: #fff; }
+.core.killed .core-value, .core.killed .core-sub { color: var(--bad); }
+@keyframes alarm { 50% { box-shadow: 0 0 0 4px rgba(239, 68, 68, .35); } }
+.details { margin-top: 4px; }
+.details > summary { cursor: pointer; color: var(--muted); font-size: 13px; font-weight: 600; margin-bottom: 12px; user-select: none; }

@@ -105,7 +105,7 @@ pub async fn launch_app(handle: AppHandle, state: State<'_, AppState>, app_id: S
             cfg.general.guard.interval_sec, cfg.general.guard.full_check_minutes
         );
         state.guards.lock().unwrap().insert(app_id.clone(), crate::guard::AppGuard::launched(baseline));
-        let _ = handle.emit("guard", crate::guard::GuardEvent { app_id, kind: "watching".into(), message: "守护已开启".into() });
+        let _ = handle.emit("guard", crate::guard::GuardEvent { app_id, kind: "watching".into(), message: "守护已开启".into(), failed: vec![], report: None });
     }
     Ok(msg)
 }
@@ -115,7 +115,7 @@ pub async fn kill_app(handle: AppHandle, state: State<'_, AppState>, app_id: Str
     let app = state.app(&app_id)?;
     state.guards.lock().unwrap().remove(&app_id);
     log::info!("[{app_id}] 手动关闭");
-    let _ = handle.emit("guard", crate::guard::GuardEvent { app_id: app_id.clone(), kind: "stopped".into(), message: String::new() });
+    let _ = handle.emit("guard", crate::guard::GuardEvent { app_id: app_id.clone(), kind: "stopped".into(), message: String::new(), failed: vec![], report: None });
     Ok(crate::process::kill_all(&app.process).await)
 }
 

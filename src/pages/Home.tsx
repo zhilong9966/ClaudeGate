@@ -16,6 +16,38 @@ function Row({ label, children }: { label: string; children: React.ReactNode }) 
   );
 }
 
+/** 首页核心状态：每块对应一组检测项 */
+type Level = "ok" | "warn" | "bad" | "idle" | "killed";
+const CORE: { key: string; title: string; ids: string[] }[] = [
+  { key: "egress", title: "出口 IP", ids: ["egress_ip", "region", "ip_consistent"] },
+  { key: "static", title: "静态住宅 IP", ids: ["egress_allowlist", "ip_type"] },
+  { key: "clean", title: "IP 纯净度", ids: ["trust_score", "vpn", "proxy", "tor", "abuser", "crawler"] },
+  { key: "dns", title: "DNS", ids: ["dns_leak"] },
+  { key: "ipv6", title: "IPv6", ids: ["ipv6_leak"] },
+  { key: "udp", title: "WebRTC / UDP", ids: ["udp_leak"] },
+];
+const LEVEL_TEXT: Record<Level, string> = { ok: "正常", warn: "注意", bad: "异常", idle: "无数据", killed: "导致终止" };
+
+function levelOf(checks: CheckResult[], killed: string[]): Level {
+  if (checks.some((c) => killed.includes(c.id))) return "killed";
+  if (!checks.length) return "idle";
+  if (checks.some((c) => c.status === "fail")) return "bad";
+  if (checks.some((c) => c.status === "warn" && !c.no_data)) return "warn";
+  if (checks.some((c) => c.no_data)) return "idle";
+  return "ok";
+}
+
+function CoreTile({ title, level, value, sub, children }: { title: string; level: Level; value: React.ReactNode; sub?: React.ReactNode; children?: React.ReactNode }) {
+  return (
+    <div className={`core ${level}`}>
+      <div className="core-head"><span className="core-title">{title}</span><span className="core-badge">{LEVEL_TEXT[level]}</span></div>
+      <div className="core-value">{value}</div>
+      {sub && <div className="core-sub">{sub}</div>}
+      {children}
+    </div>
+  );
+}
+
 function Flag({ v }: { v?: boolean }) {
   if (v === undefined || v === null) return <span className="tag muted">无数据</span>;
   return v ? <span className="tag bad">检测到</span> : <span className="tag ok">未检测到</span>;
@@ -30,6 +62,10 @@ export default function Home({ appId, appName, active }: { appId: string; appNam
   const [running, setRunning] = useState<boolean | null>(null);
   const [launching, setLaunching] = useState(false);
   const [killing, setKilling] = useState(false);
+  // 守护终止应用时：导致终止的检测项 id（对应核心状态标红）；终止后需重新检测才能启动
+  const [killed, setKilled] = useState<string[]>([]);
+  const [killMsg, setKillMsg] = useState("");
+  const [killReason, setKillReason] = useState("");
 
   const refreshRunning = () => api.appRunning(appId).then(setRunning).catch(() => {});
 
@@ -42,13 +78,17 @@ export default function Home({ appId, appName, active }: { appId: string; appNam
   }, [active, appId]);
 
   useEffect(() => {
-    const un = listen<{ app_id: string; kind: string; message: string }>("guard", (e) => {
+    const un = listen<{ app_id: string; kind: string; message: string; failed?: string[]; report?: Report }>("guard", (e) => {
       if (e.payload.app_id !== appId) return;
       refreshRunning();
       const time = new Date().toLocaleTimeString();
+      if (e.payload.report) setReport(e.payload.report);
       if (e.payload.kind === "killed") {
-        setGuard(`⚠ ${time} 网络异常，已自动终止 ${appName}：${e.payload.message}`);
-        setReport(null);
+        setGuard("");
+        setKilled(e.payload.failed ?? []);
+        setKillMsg(`${time} 已自动终止 ${appName}：${e.payload.message}`);
+        // 去掉「。已结束 N 个进程」等后缀，只留原因，显示在标红的那块里
+        setKillReason(e.payload.message.split("。")[0].replace(/^完整复检未通过：/, ""));
       } else if (e.payload.kind === "ok") {
         setGuard(`🛡 守护中 · ${appName} 出口 ${e.payload.message} 正常（${time} 复检）`);
       } else if (e.payload.kind === "warn") {
@@ -70,6 +110,9 @@ export default function Home({ appId, appName, active }: { appId: string; appNam
     setChecking(true);
     setMsg("");
     setReport(null);
+    setKilled([]);
+    setKillMsg("");
+    setKillReason("");
     try {
       const r = await api.runChecks(appId);
       setReport(r);
@@ -112,10 +155,22 @@ export default function Home({ appId, appName, active }: { appId: string; appNam
   }
 
   // 启动按钮可用：未运行、检测通过、不在启动中
-  const canStart = running === false && !!report?.can_launch && !launching;
+  const canStart = running === false && !!report?.can_launch && !launching && !killMsg;
   const f = report?.facts;
   const failed = report?.checks.filter((c) => c.required && c.status !== "pass") ?? [];
   const byId = (id: string): CheckResult | undefined => report?.checks.find((c) => c.id === id);
+  const group = (ids: string[]) => report?.checks.filter((c) => ids.includes(c.id)) ?? [];
+  // 某块异常时，副标题显示第一条出问题的检测说明
+  const problem = (ids: string[]) =>
+    ids.some((id) => killed.includes(id)) && killReason
+      ? killReason
+      : group(ids).find((c) => c.status !== "pass")?.message;
+  const tiles = CORE.map((t) => ({ ...t, level: levelOf(group(t.ids), killed) }));
+  const bad = tiles.filter((t) => t.level === "bad" || t.level === "killed");
+  const detected = f?.risk
+    ? ([["VPN", f.risk.is_vpn], ["代理", f.risk.is_proxy], ["Tor", f.risk.is_tor], ["滥用", f.risk.is_abuser]] as [string, boolean | undefined][]).filter(([, v]) => v).map(([n]) => n)
+    : [];
+  const dnsCountries = [...new Set(f?.dns?.servers.map((x) => x.country_code) ?? [])];
 
   return (
     <div className="home">
@@ -139,14 +194,59 @@ export default function Home({ appId, appName, active }: { appId: string; appNam
         <span className={running ? "run-state on" : "run-state"}>{running === null ? "" : running ? "● 运行中" : "○ 未运行"}</span>
       </section>
       {msg && <div className="notice">{msg}</div>}
+      {killMsg && <div className="notice bad">⚠ {killMsg}。标红的是导致终止的项，请排查后重新检测再启动。</div>}
       {guard && <div className="notice guard">{guard}</div>}
+
+      {(report || killed.length > 0) && (
+        <section className="core-wrap">
+          <div className={`core-summary ${killMsg ? "killed" : bad.length ? "bad" : "ok"}`}>
+            {killMsg ? `已终止 · ${tiles.filter((t) => t.level === "killed").map((t) => t.title).join("、") || "网络异常"}`
+              : bad.length ? `${bad.length} 项核心状态异常：${bad.map((t) => t.title).join("、")}`
+              : `核心状态全部正常${running ? "（守护中）" : ""}`}
+          </div>
+          <div className="core-grid">
+            {tiles.map((t) => {
+              const p = t.level === "ok" ? undefined : problem(t.ids);
+              switch (t.key) {
+                case "egress":
+                  return <CoreTile key={t.key} title={t.title} level={t.level} value={f?.egress?.ip ?? "—"}
+                    sub={p ?? [f?.risk?.country || f?.egress?.loc, f?.risk?.city].filter(Boolean).join(" · ")} />;
+                case "static": {
+                  const inList = byId("egress_allowlist")?.status === "pass";
+                  return <CoreTile key={t.key} title={t.title} level={t.level}
+                    value={f?.risk ? (f.risk.is_residential ? "住宅 IP" : "机房 / 非住宅") : "—"}
+                    sub={p ?? (inList ? "在固定 IP 白名单内" : byId("egress_allowlist") ? "不在白名单内" : f?.risk?.as_org)}>
+                    {f?.egress && !inList && <button className="btn small" onClick={() => addAllow(f.egress!.ip)}>设为固定出口</button>}
+                  </CoreTile>;
+                }
+                case "clean":
+                  return <CoreTile key={t.key} title={t.title} level={t.level}
+                    value={f?.risk?.trust_score !== undefined ? `${f.risk.trust_score} 分` : "—"}
+                    sub={p ?? (detected.length ? `检测到：${detected.join("、")}` : f?.risk ? "无 VPN / 代理 / Tor / 滥用记录" : undefined)} />;
+                case "dns":
+                  return <CoreTile key={t.key} title={t.title} level={t.level}
+                    value={t.level === "ok" ? "未泄露" : t.level === "idle" ? "未取到" : "泄露"}
+                    sub={p ?? (dnsCountries.length ? `解析器位于 ${dnsCountries.join("、")}` : undefined)} />;
+                case "ipv6":
+                  return <CoreTile key={t.key} title={t.title} level={t.level}
+                    value={f?.ipv6 ? (f.ipv6.egress ? f.ipv6.egress_country || "已出站" : "已关闭") : "—"}
+                    sub={p ?? (f?.ipv6 && !f.ipv6.egress ? "IPv6 出站不通，无泄露风险" : undefined)} />;
+                default:
+                  return <CoreTile key={t.key} title={t.title} level={t.level} value={f?.udp?.ip ?? (t.level === "idle" ? "不通" : "—")}
+                    sub={p ?? (f?.udp ? f.udp.country_code : undefined)} />;
+              }
+            })}
+          </div>
+        </section>
+      )}
       {report && !report.can_launch && (
         <div className="notice bad">未通过的硬性条件：{failed.map((c) => `${c.title}（${c.message}）`).join("；")}</div>
       )}
       {!report && !checking && <div className="empty">点击「开始检测」检查 {appName} 的网络环境，硬性条件全部通过后才会出现启动按钮。</div>}
 
       {f && (
-        <>
+        <details className="details">
+          <summary>详细检测数据</summary>
           <div className="grid">
             <div className="card"><div className="card-title">国内出口 IPv4</div>
               <div className="big-ip">{f.cn_ip?.ip ?? "—"}</div><div className="sub">{f.cn_ip?.raw}</div></div>
@@ -218,7 +318,7 @@ export default function Home({ appId, appName, active }: { appId: string; appNam
               <Row key={c.id} label={(c.required ? "★ " : "") + c.title}><span className={TAG[c.status]}>{TAG_TEXT[c.status]}</span> {c.message}</Row>
             ))}
             <div className="sub">★ = 硬性条件（必须通过才能启动），可在「系统配置 → {appName}」中调整</div></div>
-        </>
+        </details>
       )}
     </div>
   );
