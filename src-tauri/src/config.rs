@@ -128,8 +128,12 @@ pub struct Endpoints {
     pub cf_trace: String,
     pub cn_ip: Vec<String>,
     pub stun: Vec<String>,
+    /// DNS 泄露检测（首选，可换成自建服务，见仓库 server/README.md）
     pub dns_leak_base: String,
     pub dns_leak_result: String,
+    /// 备用：首选取不到解析器记录时改用这一组；留空或与首选相同则不重试
+    pub dns_leak_base_backup: String,
+    pub dns_leak_result_backup: String,
     pub iprisk_ipnetcoffee: String,
     pub iprisk_ipapi_is: String,
     pub geoip: String,
@@ -325,6 +329,8 @@ impl Default for Endpoints {
             stun: vec!["stun.cloudflare.com:3478".into(), "stun.l.google.com:19302".into()],
             dns_leak_base: "d.ip.net.coffee".into(),
             dns_leak_result: "https://ip.net.coffee/api/dns/result/{token}".into(),
+            dns_leak_base_backup: "d.ip.net.coffee".into(),
+            dns_leak_result_backup: "https://ip.net.coffee/api/dns/result/{token}".into(),
             iprisk_ipnetcoffee: "https://ip.net.coffee/api/iprisk/{ip}".into(),
             iprisk_ipapi_is: "https://api.ipapi.is/?q={ip}".into(),
             geoip: "https://ip.net.coffee/api/geoip/{ip}".into(),

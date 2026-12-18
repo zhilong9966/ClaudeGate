@@ -117,9 +117,10 @@ export default function Settings({ onSaved }: { onSaved: () => void }) {
             <Sel label="IP 属性与评分数据源" v={cfg.network.risk_provider} opts={["local", "ipnetcoffee", "ipapi_is"]}
               labels={{ local: "本地离线库（默认，IP 不外发）", ipnetcoffee: "ip.net.coffee（在线，第三方）", ipapi_is: "ipapi.is（在线，第三方）" }}
               on={(v) => up((c) => { c.network.risk_provider = v; })} />
-            <p className="sub">DNS 泄露检测不受此项影响，始终使用在线检测（当前为 ip.net.coffee 的探测服务）。</p>
+            <p className="sub">DNS 泄露检测不受此项影响，始终使用在线检测（默认为 ip.net.coffee 的探测服务，可在下方换成自建服务）。</p>
             <LocalDbPanel cfg={cfg} up={up} />
             <h3>公共检测端点（所有应用共用）</h3>
+            <p className="sub">使用自建检测服务（仓库 server/ 目录）时：dns_leak_base 填 d.你的域名；dns_leak_result 填 https://d.你的域名/api/dns/result/{"{token}"}；stun 最前面加上 d.你的域名:3478（逗号分隔）。首选取不到结果时自动改用 dns_leak_base_backup / dns_leak_result_backup（默认 ip.net.coffee）。</p>
             {Object.entries(cfg.network.endpoints).map(([k, v]) => (
               <label className="field" key={k}>
                 <span>{k}</span>
